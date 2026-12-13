@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice agent traces</title>
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.3/dist/livekit-client.umd.js"
+        integrity="sha384-g+JnYDMRw2v8aUuqGfwPsYxX6Zm+G0OyBebeLZJV60vNdvpbiNvrywpMOVpM5j0b"
+        crossorigin="anonymous"></script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #f9f9f9; --surface: #ffffff; --text: #191919; --muted: #666666; --line: #e3e3e3;
+    --user: #257de0; --wait: #f47230; --prep: #00b894; --speak: #f2a600;
+    --run-a: #6a4ce2; --run-b: #ee7fac; --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0b0b0b; --surface: #191919; --text: #efefef; --muted: #9c9c9c; --line: #383838;
+      --user: #338ced; --wait: #e76624; --prep: #00a888; --speak: #d28e05;
+      --run-a: #9887ef; --run-b: #e24d8b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--page); color: var(--text); }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 20px;
+           background: var(--surface); border-bottom: 1px solid var(--line); }
+  h1 { font-size: 16px; margin: 0 8px 0 0; }
+  h2 { font-size: 14px; margin: 0 0 8px; }
+  button, select { font: inherit; color: inherit; background: var(--surface);
+                   border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  .muted { color: var(--muted); }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px 20px 60px; }
+  section { background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+            padding: 14px 16px; margin-top: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+  .tile b { display: block; font-size: 24px; font-weight: 600; }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 10px; color: var(--muted); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+  .turn { border-top: 1px solid var(--line); padding: 10px 0; }
+  .said { overflow-wrap: anywhere; }
+  .bad { color: var(--text); }
+  .bad::before { content: "✕ "; color: var(--critical); font-weight: 700; }
+  svg { display: block; width: 100%; height: 34px; }
+  svg text { fill: var(--muted); font-size: 11px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+  .bar { height: 8px; border-radius: 0 4px 4px 0; margin: 2px 0; }
+  .barcell { width: 40%; }
+  .scroll { overflow-x: auto; }
+  #tip { position: fixed; display: none; pointer-events: none; background: var(--text); color: var(--surface);
+         padding: 5px 8px; border-radius: 6px; font-size: 12px; z-index: 5; }
+  #message { color: var(--critical); }
+  #scale { position: relative; height: 16px; color: var(--muted); font-size: 11px; }
+  #scale span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Voice agent traces</h1>
+  <span class="muted" id="stack"></span>
+  <button id="connect">Start talking</button>
+  <button id="mute" disabled>Mute</button>
+  <button id="ptt" disabled title="Only with lab 3, variant manual">Hold to talk</button>
+  <span class="muted" id="state">not connected</span>
+  <span id="message" role="alert"></span>
+  <div id="audio"></div>
+</header>
+<main>
+  <section>
+    <label>Run <select id="runA"></select></label>
+    <label>Compare with <select id="runB"><option value="">none</option></select></label>
+    <label><input type="checkbox" id="follow" checked> follow newest</label>
+  </section>
+  <section id="compare" hidden></section>
+  <div class="tiles" id="tiles" style="margin-top:16px"></div>
+  <section>
+    <h2>Turns</h2>
+    <p class="muted">Each row is one exchange. 0 is the moment the user stopped speaking.</p>
+    <div class="legend">
+      <span><i style="background:var(--user)"></i>user speaking</span>
+      <span><i style="background:var(--wait)"></i>deciding the turn ended</span>
+      <span><i style="background:var(--prep)"></i>preparing the reply</span>
+      <span><i style="background:var(--speak)"></i>agent speaking</span>
+    </div>
+    <div id="scale" aria-hidden="true"></div>
+    <div id="turns"></div>
+  </section>
+  <section><h2>Timings per turn</h2><div class="scroll" id="table"></div></section>
+  <section><h2>Turn detector and barge-in events</h2><div id="events"></div></section>
+</main>
+<div id="tip"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const METRICS = [
+  ["transcription_delay", "Transcript"], ["end_of_turn_delay", "End of turn"],
+  ["llm_node_ttft", "LLM first token"], ["tts_node_ttfb", "TTS first byte"],
+  ["e2e_latency", "Reply"], ["stop_delay", "Agent stopped after"],
+];
+const ms = (v) => (v === null || v === undefined ? "-" : Math.round(v * 1000) + " ms");
+
+// Trace text is untrusted: it only ever goes in through textContent.
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  node.append(...children);
+  return node;
+}
+function svg(tag, attrs) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+}
+function hover(node, text) {
+  node.addEventListener("mousemove", (e) => {
+    Object.assign($("tip").style, { display: "block", left: e.clientX + 12 + "px", top: e.clientY + 12 + "px" });
+    $("tip").textContent = text;
+  });
+  node.addEventListener("mouseleave", () => { $("tip").style.display = "none"; });
+}
+async function getJSON(url, options) {
+  const response = await fetch(url, options);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || response.status + " " + response.statusText);
+  return body;
+}
+
+// ---------------------------------------------------------------- timeline
+const MIN = -5, MAX = 8, W = 1000; // seconds shown around "user stopped"
+const x = (t) => (Math.min(MAX, Math.max(MIN, t)) - MIN) / (MAX - MIN) * W;
+
+for (let t = MIN + 1; t < MAX; t++) {
+  const tick = el("span", { textContent: (t > 0 ? "+" : "") + t + " s" });
+  tick.style.left = x(t) / W * 100 + "%";
+  $("scale").append(tick);
+}
+
+function turnRow(turn) {
+  const row = el("div", { className: "turn" });
+  if (turn.user) row.append(el("div", { className: "said", dir: "auto", textContent: "User: " + turn.user.text }));
+  if (turn.agent) {
+    const said = el("div", { className: "said muted", dir: "auto", textContent: "Agent: " + turn.agent.text });
+    row.append(said);
+    if (turn.agent.interrupted) row.append(el("div", { className: "bad", textContent: "interrupted" }));
+  }
+  const chart = svg("svg", { viewBox: `0 0 ${W} 34`, preserveAspectRatio: "none", role: "img" });
+  const zero = turn.user?.end ?? turn.agent?.start;
+  if (zero === null || zero === undefined) return row;
+  const bar = (from, to, color, label) => {
+    if (from === null || to === null || to <= from) return;
+    const left = x(from), width = Math.max(x(to) - left - 2, 1);
+    const rect = svg("rect", { x: left, y: 6, width, height: 16, rx: 3, fill: `var(--${color})` });
+    hover(rect, `${label}: ${ms(to - from)}`);
+    chart.append(rect);
+  };
+  const m = turn.metrics;
+  if (turn.user?.start != null) bar(turn.user.start - zero, 0, "user", "User speaking");
+  const eot = m.end_of_turn_delay ?? null;
+  const reply = turn.agent?.start != null ? turn.agent.start - zero : null;
+  if (eot !== null) bar(0, eot, "wait", "Deciding the turn ended");
+  if (reply !== null) {
+    bar(eot ?? 0, reply, "prep", "Preparing the reply");
+    if (turn.agent.end != null) bar(reply, turn.agent.end - zero, "speak", "Agent speaking");
+  }
+  chart.append(svg("line", { x1: x(0), x2: x(0), y1: 0, y2: 26, stroke: "var(--muted)", "stroke-width": 1 }));
+  row.append(chart);
+  return row;
+}
+
+function renderRun(run) {
+  const s = run.summary;
+  $("tiles").replaceChildren(...[
+    ["User turns", s.user_turns], ["Replies interrupted", s.interrupted],
+    ["False interruptions", s.false_interruptions], ["Average reply time", ms(s.e2e_latency)],
+    ["Agent stopped after", ms(s.stop_delay)],
+  ].map(([name, value]) => el("div", { className: "tile" }, el("span", { className: "muted", textContent: name }), el("b", { textContent: value }))));
+
+  $("turns").replaceChildren(...(run.turns.length ? run.turns.map(turnRow)
+    : [el("p", { className: "muted", textContent: "No completed turns yet." })]));
+
+  const columns = METRICS.slice(0, 5);
+  const table = el("table", {},
+    el("tr", {}, el("th", { textContent: "Turn" }), ...columns.map(([, n]) => el("th", { textContent: n }))),
+    ...run.turns.map((t, i) => el("tr", {}, el("td", { textContent: i + 1 }),
+      ...columns.map(([k]) => el("td", { textContent: ms(t.metrics[k]) })))));
+  $("table").replaceChildren(table);
+
+  const describe = (e) => {
+    if (e.type === "eot_prediction") {
+      return e.probability === null ? "end-of-turn check without a prediction"
+        : `end-of-turn probability ${e.probability.toFixed(2)} (threshold ${e.threshold.toFixed(2)}), wait ${ms(e.endpointing_delay)}`;
+    }
+    if (e.type === "overlapping_speech") return `overlap judged ${e.is_interruption ? "an interruption" : "a backchannel"}`;
+    if (e.type === "false_interruption") return `false interruption, resumed: ${e.resumed}`;
+    return `error: ${e.error}`;
+  };
+  $("events").replaceChildren(...(run.events.length
+    ? run.events.map((e) => el("div", { textContent: `${e.t.toFixed(2)} s · ${describe(e)}` }))
+    : [el("p", { className: "muted", textContent: "No events." })]));
+}
+
+function renderCompare(a, b) {
+  $("compare").hidden = !b;
+  if (!b) return;
+  const label = (r) => r.meta.variant ? `${r.meta.lab} ${r.meta.variant} (${r.meta.stack}/${r.meta.lang})` : r.name;
+  const max = Math.max(...METRICS.flatMap(([k]) => [a.summary[k] || 0, b.summary[k] || 0]), 0.001);
+  const bars = (k) => el("td", { className: "barcell" }, ...[[a, "run-a"], [b, "run-b"]].map(([r, color]) => {
+    const div = el("div", { className: "bar" });
+    div.style.width = (r.summary[k] || 0) / max * 100 + "%";
+    div.style.background = `var(--${color})`;
+    hover(div, `${label(r)}: ${ms(r.summary[k])}`);
+    return div;
+  }));
+  const counts = [["user_turns", "User turns"], ["interrupted", "Replies interrupted"], ["false_interruptions", "False interruptions"]];
+  const legend = el("div", { className: "legend" }, ...[[a, "run-a", "A"], [b, "run-b", "B"]].map(([r, color, letter]) => {
+    const swatch = el("i");
+    swatch.style.background = `var(--${color})`;
+    return el("span", {}, swatch, `${letter}: ${label(r)}`);
+  }));
+  $("compare").replaceChildren(el("h2", { textContent: "Comparison" }), legend, el("div", { className: "scroll" }, el("table", {},
+    el("tr", {}, ...["Measure", "A", "B", ""].map((t) => el("th", { textContent: t }))),
+    ...counts.map(([k, n]) => el("tr", {}, el("td", { textContent: n }), el("td", { textContent: a.summary[k] }), el("td", { textContent: b.summary[k] }), el("td"))),
+    ...METRICS.map(([k, n]) => el("tr", {}, el("td", { textContent: n }), el("td", { textContent: ms(a.summary[k]) }), el("td", { textContent: ms(b.summary[k]) }), bars(k))))));
+}
+
+// ---------------------------------------------------------------- runs
+// ?a=<trace>&b=<trace> opens a given run or comparison.
+const wanted = new URLSearchParams(location.search);
+if (wanted.has("a")) $("follow").checked = false;
+let shown = "", first = true;
+async function refresh() {
+  const runs = await getJSON("/api/runs");
+  for (const select of [$("runA"), $("runB")]) {
+    const chosen = select.value;
+    const options = runs.map((r) => el("option", { value: r.name, textContent:
+      (r.meta.variant ? `${r.meta.lab} ${r.meta.variant} ${r.meta.stack}/${r.meta.lang} ${r.meta.scenario || ""}` : r.name)
+      + ` · ${r.turns} turns · ${new Date(r.mtime * 1000).toLocaleTimeString()}` }));
+    if (select === $("runB")) options.unshift(el("option", { value: "", textContent: "none" }));
+    select.replaceChildren(...options);
+    const pick = first ? wanted.get(select === $("runA") ? "a" : "b") : chosen;
+    if (runs.some((r) => r.name === pick)) select.value = pick;
+  }
+  first = false;
+  if (!runs.length) return;
+  if ($("follow").checked) $("runA").value = runs[0].name;
+  const [a, b] = [$("runA").value, $("runB").value];
+  const key = [a, b].map((n) => n && n + runs.find((r) => r.name === n)?.mtime).join("|");
+  if (key === shown) return;
+  const load = (n) => getJSON("/api/runs/" + encodeURIComponent(n));
+  const runA = await load(a);
+  renderRun(runA);
+  renderCompare(runA, b ? await load(b) : null);
+  shown = key;
+}
+async function poll() {
+  try { await refresh(); } catch (e) { $("message").textContent = "Could not read traces: " + e.message; }
+  setTimeout(poll, 2000);
+}
+$("runA").addEventListener("change", () => { $("follow").checked = false; refresh(); });
+$("runB").addEventListener("change", refresh);
+
+// ---------------------------------------------------------------- talking
+let room = null, muted = false;
+const agent = () => [...room.remoteParticipants.values()].find((p) => p.isAgent);
+const report = (e) => { $("message").textContent = e.message || String(e); };
+
+function disconnected() {
+  room = null;
+  $("audio").replaceChildren();
+  $("connect").textContent = "Start talking";
+  $("mute").disabled = $("ptt").disabled = true;
+  $("state").textContent = "not connected";
+}
+
+$("connect").addEventListener("click", async () => {
+  $("message").textContent = "";
+  if (room) { await room.disconnect(); return; }
+  try {
+    if (!window.LivekitClient) throw new Error("The LiveKit browser SDK did not load (no internet access?).");
+    const { Room, RoomEvent } = LivekitClient;
+    const { url, token } = await getJSON("/api/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    room = new Room();
+    room.on(RoomEvent.TrackSubscribed, (track) => { if (track.kind === "audio") $("audio").append(track.attach()); });
+    room.on(RoomEvent.ParticipantAttributesChanged, (changed, p) => {
+      if (p.isAgent) $("state").textContent = "agent " + (p.attributes["lk.agent.state"] || "");
+    });
+    room.on(RoomEvent.Disconnected, disconnected);
+    $("state").textContent = "connecting, waiting for the agent";
+    await room.connect(url, token);
+    await room.localParticipant.setMicrophoneEnabled(true);
+    muted = false;
+    $("mute").textContent = "Mute";
+    $("connect").textContent = "Hang up";
+    $("mute").disabled = $("ptt").disabled = false;
+  } catch (e) {
+    report(e);
+    if (room) await room.disconnect();
+    disconnected();
+  }
+});
+$("mute").addEventListener("click", async () => {
+  muted = !muted;
+  await room.localParticipant.setMicrophoneEnabled(!muted).catch(report);
+  $("mute").textContent = muted ? "Unmute" : "Mute";
+});
+let holding = false;
+async function push(method) {
+  const target = room && agent();
+  if (!target) return report(new Error("No agent in the room. Is the lab running in dev mode?"));
+  await room.localParticipant.performRpc({ destinationIdentity: target.identity, method, payload: "" })
+    .catch(() => report(new Error("The agent does not accept push-to-talk. Run lab 3 with --variant manual.")));
+}
+$("ptt").addEventListener("pointerdown", () => { holding = true; push("start_turn"); });
+for (const type of ["pointerup", "pointerleave"]) {
+  $("ptt").addEventListener(type, () => { if (holding) { holding = false; push("end_turn"); } });
+}
+
+getJSON("/api/config").then((c) => { $("stack").textContent = c.stack + " stack"; }).catch(report);
+poll();
+</script>
+</body>
+</html>
