@@ -1,0 +1,7 @@
+{
+  "trunk": {
+    "name": "tutorial-inbound",
+    "numbers": ["+15105550100"],
+    "krisp_enabled": true
+  }
+}

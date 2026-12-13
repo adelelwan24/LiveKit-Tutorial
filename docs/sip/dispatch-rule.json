@@ -1,0 +1,8 @@
+{
+  "dispatch_rule": {
+    "name": "one-room-per-caller",
+    "rule": {
+      "dispatchRuleIndividual": { "roomPrefix": "call-" }
+    }
+  }
+}
