@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+.env.cloud
+.env.local
+.env.selfhost
+traces/
+console-recordings/
+fixtures/generated/

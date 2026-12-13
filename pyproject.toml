@@ -1,0 +1,26 @@
+[project]
+name = "livekit-tutorial"
+version = "0.1.0"
+description = "Hands-on LiveKit Agents tutorial: VAD, turn detection, barge-in, metrics (Cloud + Local, English + Arabic)"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "livekit-agents[openai]==1.9.2",
+    "faster-whisper>=1.2",
+    "piper-tts>=1.4",
+    "python-dotenv>=1.0",
+    "aiohttp>=3.10",
+    "numpy>=1.26",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[tool.uv]
+package = false
+# The project lives in OneDrive, which rejects hardlinks from the uv cache.
+link-mode = "copy"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
